@@ -1,13 +1,23 @@
+from operator import is_
 import os
+from posixpath import islink
 import subprocess
 import time
 from typing import List
 import psutil
-import win32gui
-import win32process
+from sys import platform
+
+is_linux = platform.startswith("linux")
+print(is_linux)
+
+if (not is_linux):
+    import win32gui
+    import win32process
+
 
 class GameInstanceManager:
     def __init__(self, tmi_port: int):
+        print("initializing Game Instance Manager...")
         self.tm_process_id = None
         self.tmi_port = tmi_port
         self.tm_window_id = None
@@ -15,15 +25,19 @@ class GameInstanceManager:
 
         if self.tmi_port is not None and not (1 <= int(self.tmi_port) <= 65535):
             raise ValueError(f"Invalid port number: {self.tmi_port}")
+        print(f"port number: {self.tmi_port}")
 
         self.tml_path = os.environ.get("TMLOADER_PATH")
         if self.tml_path is None:
-            raise RuntimeError("TMLOADER_PATH environment variable must be set. It's the path to TMLoader.exe")
+            raise RuntimeError(
+                "TMLOADER_PATH environment variable must be set. It's the path to TMLoader.exe")
+        print(f"TMLOADER_PATH is: {self.tml_path}")
 
         self.tml_profile_name = os.environ.get("TMLOADER_PROFILE_NAME")
         if self.tml_path is None:
-            raise RuntimeError("TMLOADER_PROFILE_NAME environment variable must be set. It's the name you set in the Modloader launcher.")
-
+            raise RuntimeError(
+                "TMLOADER_PROFILE_NAME environment variable must be set. It's the name you set in the Modloader launcher.")
+        print(f"TMLOADER_PROFILE_NAME: {self.tml_profile_name}")
 
     def _is_tm_process(self, process: psutil.Process) -> bool:
         try:
@@ -38,9 +52,13 @@ class GameInstanceManager:
         pids_before_launching = self._get_tm_pids()
         assert self.tml_path is not None
         TMLoader_dir = os.path.dirname(self.tml_path)
-        cmd = ["run", "TmForever", self.tml_profile_name]
+        # cmd = ["run", "TmForever", self.tml_profile_name]
+        cmd = ["run", "TmForever", "default"]
+
         if self.tmi_port is not None:
             cmd.append(f"/configstring=set custom_port {self.tmi_port}")
+
+        print(f"command being exec: {[self.tml_path] + cmd}")
 
         # Launch game asynchronously with Popen
         process = subprocess.Popen(
@@ -66,27 +84,60 @@ class GameInstanceManager:
         self.last_game_reboot_seconds = time.perf_counter()
 
     def close_game(self):
-        subprocess.run(
-            ["taskkill", "/PID", str(self.tm_process_id), "/F"],
-            text=True,
-            check=True
-        )
+        if is_linux:
+            kill_cmd = ['kill', '-9']
+            kill_cmd.append(str(self.tm_process_id))
+            subprocess.run(kill_cmd, text=True, check=True)
+        else:
+            subprocess.run(
+                ["taskkill", "/PID", str(self.tm_process_id), "/F"],
+                text=True,
+                check=True
+            )
 
     def _get_tm_window_id(self):
-        def get_hwnds_for_pid(pid):
-            def callback(hwnd, hwnds):
-                _, found_pid = win32process.GetWindowThreadProcessId(hwnd)
 
-                if found_pid == pid:
-                    hwnds.append(hwnd)
-                return True
+        assert self.tm_process_id is not None
 
-            hwnds = []
-            win32gui.EnumWindows(callback, hwnds)
-            return hwnds
+        if is_linux:
+            self.tm_window_id = None
+            while self.tm_window_id is None:
+                try:
+                    result = subprocess.run(
+                        ['xdotool', 'search', '--name', "TrackMania Modded"],
+                        capture_output=True, text=True, check=True
+                    )
+                    window_ids = result.stdout.splitlines()
+                except subprocess.CalledProcessError:
+                    continue
 
-        while True:
-            for hwnd in get_hwnds_for_pid(self.tm_process_id):
-                if win32gui.GetWindowText(hwnd).startswith("Track"):
-                    self.tm_window_id = hwnd
-                    return
+                for window_id in window_ids:
+                    pid_result = subprocess.run(
+                        ['xdotool', 'getwindowpid', window_id],
+                        capture_output=True, text=True, check=True
+                    )
+                    window_pid = int(pid_result.stdout.strip())
+
+                    if window_pid == self.tm_process_id:
+                        self.tm_window_id = int(window_id)
+                        break
+        else:
+            print("ehy")
+
+            def get_hwnds_for_pid(pid):
+                def callback(hwnd, hwnds):
+                    _, found_pid = win32process.GetWindowThreadProcessId(hwnd)
+
+                    if found_pid == pid:
+                        hwnds.append(hwnd)
+                    return True
+
+                hwnds = []
+                win32gui.EnumWindows(callback, hwnds)
+                return hwnds
+
+            while True:
+                for hwnd in get_hwnds_for_pid(self.tm_process_id):
+                    if win32gui.GetWindowText(hwnd).startswith("Track"):
+                        self.tm_window_id = hwnd
+                        return
