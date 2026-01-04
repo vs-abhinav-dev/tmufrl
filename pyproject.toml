@@ -18,7 +18,6 @@ dependencies = [
     "opencv-python",
     "tminterface",
     "psutil",
-    "pywin32",
 ]
 
 [project.urls]
